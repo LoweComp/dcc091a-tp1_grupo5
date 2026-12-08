@@ -1,0 +1,59 @@
+stages:
+  - lint-and-test
+  - build-image
+  - security-scan
+  - deploy-k3s
+
+variables:
+  REGISTRY: "192.168.56.10:5000"
+  IMAGE_REPO: "app/backend"
+  IMAGE_SHA: "$REGISTRY/$IMAGE_REPO:$CI_COMMIT_SHORT_SHA"
+  IMAGE_LATEST: "$REGISTRY/$IMAGE_REPO:latest"
+  KUBECONFIG: "/etc/rancher/k3s/k3s.yaml"
+
+lint-and-test:
+  stage: lint-and-test
+  tags:
+    - dcc091a
+  script:
+    - echo "=== 1. Validando sintaxe Python e manifestos YAML ==="
+    - python3 -m py_compile app/main.py tests/test_app.py
+    - python3 -c "import glob, yaml; [list(yaml.safe_load_all(open(f))) for f in glob.glob('k8s/**/*.yaml', recursive=True)]"
+    - echo "=== 2. Executando testes unitários ==="
+    - PYTHONPATH=. python3 -m unittest discover -s tests -v
+
+build-image:
+  stage: build-image
+  tags:
+    - dcc091a
+  script:
+    - echo "=== Construindo imagem Multi-Stage ==="
+    - docker build -t $IMAGE_SHA -t $IMAGE_LATEST -f app/Dockerfile .
+    - docker push $IMAGE_SHA
+    - docker push $IMAGE_LATEST
+
+security-scan:
+  stage: security-scan
+  tags:
+    - dcc091a
+  script:
+    - echo "=== Executando varredura Trivy (CRITICAL, HIGH) ==="
+    - trivy image --severity CRITICAL,HIGH --exit-code 0 --format table --output trivy-report.txt $IMAGE_SHA
+    - cat trivy-report.txt
+  artifacts:
+    paths:
+      - trivy-report.txt
+    expire_in: 7 days
+
+deploy-k3s:
+  stage: deploy-k3s
+  tags:
+    - dcc091a
+  only:
+    - main
+  script:
+    - echo "=== Atualizando manifesto e realizando rollout no K3s ==="
+    - if [ -f k8s/secrets/secret.enc.yaml ]; then sops --decrypt k8s/secrets/secret.enc.yaml | kubectl apply -f -; fi
+    - sed -i "s|$REGISTRY/$IMAGE_REPO:.*|$IMAGE_SHA|g" k8s/base/deployment.yaml
+    - kubectl apply -f k8s/base/
+    - kubectl rollout status deployment/backend-deployment --timeout=60s
