@@ -1,44 +1,63 @@
 ---
 - name: Instalar Nginx e Keepalived
   apt:
-    name: 
+    name:
       - nginx
       - keepalived
     state: present
     update_cache: yes
 
-- name: Configurar o Proxy Reverso Nginx para o cluster K3s
+- name: Configurar o Proxy Reverso Nginx com propagacao W3C Traceparent
   copy:
     content: |
       upstream k3s_cluster {
-          server 192.168.56.20;
-          server 192.168.56.30;
+          server 192.168.56.20:30080;
+          server 192.168.56.30:30080;
       }
+
+      map $http_traceparent $traceparent_header {
+          default $http_traceparent;
+          ""      "00-$request_id-0000000000000001-01";
+      }
+
       server {
           listen 80;
           location / {
               proxy_pass http://k3s_cluster;
               proxy_set_header Host $host;
               proxy_set_header X-Real-IP $remote_addr;
+              proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+              proxy_set_header traceparent $traceparent_header;
           }
       }
     dest: /etc/nginx/sites-available/default
 
-- name: Configurar Keepalived (Alta Disponibilidade)
+- name: Configurar Keepalived com Healthcheck do Nginx (VRRP)
   copy:
     content: |
+      vrrp_script check_nginx {
+          script "/usr/bin/pgrep -x nginx"
+          interval 1
+          weight -20
+          fall 2
+          rise 2
+      }
+
       vrrp_instance VI_1 {
           state {{ 'MASTER' if inventory_hostname == 'bastion' else 'BACKUP' }}
           interface enp0s8
           virtual_router_id 51
-          priority {{ 100 if inventory_hostname == 'bastion' else 90 }}
+          priority {{ 101 if inventory_hostname == 'bastion' else 90 }}
           advert_int 1
           authentication {
               auth_type PASS
-              auth_pass senha_tp2
+              auth_pass senha_tp3
           }
           virtual_ipaddress {
               192.168.56.254/24
+          }
+          track_script {
+              check_nginx
           }
       }
     dest: /etc/keepalived/keepalived.conf

@@ -11,6 +11,18 @@
   roles:
     - proxy_ha
 
+- name: Configurar GitLab Runner e Registry Local no Bastion
+  hosts: bastion
+  become: yes
+  roles:
+    - cicd_runner
+
+- name: Configurar Banco de Dados Persistente na VM 4
+  hosts: auxiliary
+  become: yes
+  roles:
+    - postgres_db
+
 - name: Configurar o K3s Master
   hosts: master
   become: yes

@@ -1,0 +1,42 @@
+---
+- name: Instalar Docker na VM 4
+  apt:
+    name:
+      - docker.io
+    state: present
+    update_cache: yes
+
+- name: Criar imagem de disco ext4 dentro da pasta sincronizada para suportar permissoes POSIX do PostgreSQL
+  shell: |
+    if [ ! -f /var/lib/dados_persistentes/pgdata.img ]; then
+      truncate -s 512M /var/lib/dados_persistentes/pgdata.img
+      mkfs.ext4 -F /var/lib/dados_persistentes/pgdata.img
+    fi
+    mkdir -p /var/lib/dados_persistentes/pgdata
+    mountpoint -q /var/lib/dados_persistentes/pgdata || mount -o loop /var/lib/dados_persistentes/pgdata.img /var/lib/dados_persistentes/pgdata
+  args:
+    executable: /bin/bash
+
+- name: Garantir montagem automatica do volume ext4 apos reinicializacao
+  mount:
+    path: /var/lib/dados_persistentes/pgdata
+    src: /var/lib/dados_persistentes/pgdata.img
+    fstype: ext4
+    opts: loop
+    state: mounted
+
+- name: Subir container PostgreSQL persistente na VM 4
+  shell: |
+    docker rm -f postgres-tp3 || true
+    docker run -d \
+      --name postgres-tp3 \
+      --restart always \
+      -p 5432:5432 \
+      -e POSTGRES_USER=app_user \
+      -e POSTGRES_PASSWORD=app_secret_pass \
+      -e POSTGRES_DB=tp3_db \
+      -e PGDATA=/var/lib/postgresql/data/db \
+      -v /var/lib/dados_persistentes/pgdata:/var/lib/postgresql/data \
+      postgres:15-alpine
+
+      

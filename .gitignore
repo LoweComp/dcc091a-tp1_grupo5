@@ -1,2 +1,6 @@
 .vagrant/
 *.key
+
+dados_persistentes/
+.vagrant/
+*.img

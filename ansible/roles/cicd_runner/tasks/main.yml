@@ -1,0 +1,51 @@
+---
+- name: Instalar Docker e dependências na VM 1 (Bastion)
+  apt:
+    name:
+      - docker.io
+      - apt-transport-https
+      - ca-certificates
+      - gnupg
+    state: present
+    update_cache: yes
+
+- name: Configurar insecure-registries no Docker daemon
+  copy:
+    dest: /etc/docker/daemon.json
+    content: |
+      {
+        "insecure-registries": ["192.168.56.10:5000", "registry.local:5000"]
+      }
+
+- name: Reiniciar Docker
+  service:
+    name: docker
+    state: restarted
+    enabled: yes
+
+- name: Subir Container Registry privado local na porta 5000
+  shell: |
+    docker rm -f local-registry || true
+    docker run -d -p 5000:5000 --restart=always --name local-registry registry:2
+
+- name: Instalar kubectl no Bastion
+  shell: |
+    curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+    install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+    rm -f kubectl
+  args:
+    creates: /usr/local/bin/kubectl
+
+- name: Instalar Trivy para security-scan na pipeline
+  shell: |
+    curl -sfL https://raw.githubusercontent.com/aquasecurity/trivy/main/contrib/install.sh | sh -s -- -b /usr/local/bin
+  args:
+    creates: /usr/local/bin/trivy
+
+- name: Instalar GitLab Runner
+  shell: |
+    curl -L "https://packages.gitlab.com/install/repositories/runner/gitlab-runner/script.deb.sh" | bash
+    apt-get install -y gitlab-runner
+    usermod -aG docker gitlab-runner
+  args:
+    creates: /usr/bin/gitlab-runner
