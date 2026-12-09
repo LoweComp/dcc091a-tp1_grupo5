@@ -45,6 +45,8 @@ spec:
               value: "1.0.0"
             - name: OTEL_SERVICE_NAME
               value: "backend-api"
+            - name: OTEL_EXPORTER_OTLP_ENDPOINT
+              value: "http://otel-collector.telemetry.svc.cluster.local:4318"
             - name: DB_HOST
               value: "192.168.56.40"
             - name: DB_PORT
