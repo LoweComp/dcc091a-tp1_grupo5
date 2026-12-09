@@ -7,6 +7,11 @@ metadata:
     app: backend-api
 spec:
   replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 2
+      maxUnavailable: 1
   selector:
     matchLabels:
       app: backend-api
@@ -15,6 +20,7 @@ spec:
       labels:
         app: backend-api
     spec:
+      terminationGracePeriodSeconds: 5
       securityContext:
         runAsNonRoot: true
         runAsUser: 10001
@@ -66,21 +72,21 @@ spec:
             httpGet:
               path: /healthz/liveness
               port: 8000
-            initialDelaySeconds: 3
-            periodSeconds: 3
+            initialDelaySeconds: 2
+            periodSeconds: 2
             failureThreshold: 10
           readinessProbe:
             httpGet:
               path: /healthz/readiness
               port: 8000
-            initialDelaySeconds: 5
-            periodSeconds: 5
+            initialDelaySeconds: 3
+            periodSeconds: 3
             failureThreshold: 2
           livenessProbe:
             httpGet:
               path: /healthz/liveness
               port: 8000
-            initialDelaySeconds: 10
+            initialDelaySeconds: 5
             periodSeconds: 5
             failureThreshold: 3
           volumeMounts:
