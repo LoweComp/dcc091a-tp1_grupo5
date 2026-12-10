@@ -1,111 +1,131 @@
-# TP2 - DCC091A: Orquestração K3s, Redundância de Proxy (HA) e Persistência de Estado Não Destrutiva
+# TP3 - DCC091A: Plataforma Distribuída Automatizada, Observável e Resiliente
 
-GRUPO: JOÃO VICTOR DIAS & LEANDRO ALVARES
+**GRUPO:** JOÃO VICTOR DIAS & LEANDRO ALVARES
 
 ---
 
 ## 🏗️ 1. Topologia do Laboratório e Arquitetura de Rede
 
-O ambiente é composto por 4 Máquinas Virtuais gerenciadas via **Vagrant** e interconectadas por uma rede Host-Only privada (`192.168.56.0/24`), com um Endereço IP Virtual (VIP) flutuante gerido por VRRP.
+O ambiente é composto por **4 Máquinas Virtuais Ubuntu 22.04 LTS** provisionadas via **Vagrant** e configuradas via **Ansible**, interconectadas por uma rede Host-Only privada (`192.168.56.0/24`) com Endereço IP Virtual Flutuante (VIP) gerenciado por **Keepalived (VRRP)**.
 
-| Máquina Virtual | Papel no Cluster | IP Estático | Recursos (vCPU / RAM) |
+| Máquina Virtual | Papel no Cluster (TP3) | IP Estático (`enp0s8`) | Recursos (vCPU / RAM) |
 | :--- | :--- | :--- | :--- |
-| **VM 1 (bastion)** | Nó Ansible, Keepalived MASTER & Nginx Proxy Primário | `192.168.56.10` | 1 vCPU / 1024 MB |
-| **VM 2 (k3s-server)** | K3s Control Plane, etcd & Local-Path Storage | `192.168.56.20` | 2 vCPU / 2048 MB |
-| **VM 3 (k3s-worker)** | K3s Worker Node (Hospeda workloads da aplicação) | `192.168.56.30` | 2 vCPU / 2048 MB |
-| **VM 4 (auxiliary)** | Keepalived BACKUP, Nginx Proxy Secundário & Backup Sync | `192.168.56.40` | 1 vCPU / 1024 MB |
+| **VM 1 (`bastion`)** | Control Node Ansible, Keepalived `MASTER` & Nginx HA (W3C `traceparent`), GitLab Runner local e Container Registry (`192.168.56.10:5000`) | `192.168.56.10` | 1 vCPU / 1.5 GB |
+| **VM 2 (`k3s-server`)** | K3s Control Plane (`k3s-master`), CoreDNS, OpenTelemetry Collector (`4317`/`4318`), Prometheus Server (`9090`) e Loki (`3100`) | `192.168.56.20` | 2 vCPU / 2.0 GB |
+| **VM 3 (`k3s-worker`)** | K3s Worker Node (`backend-api` em `default`), Promtail (`DaemonSet`), Grafana Tempo (`3200`) e Grafana (`NodePort 30300`) | `192.168.56.30` | 2 vCPU / 2.0 GB |
+| **VM 4 (`auxiliary`)** | Keepalived `BACKUP` & Nginx HA, Banco de Dados **PostgreSQL** persistente montado em `/var/lib/dados_persistentes` | `192.168.56.40` | 1 vCPU / 1.5 GB |
 
-* **IP Virtual Flutuante (VIP):** `192.168.56.254` (Gerido via Keepalived / VRRP).
+* **IP Virtual Flutuante (VIP):** `192.168.56.254` (Failover automático VRRP $< 3\text{s}$ entre `bastion` e `auxiliary`).
 
 ---
 
 ## 🛠️ 2. Fases de Implementação e Tecnologias
 
-### Fase I: Vagrant e Ciclo de Vida Não Destrutivo
-* Definição declarativa multi-VM no `Vagrantfile` com recursos isolados e pastas sincronizadas (`./data_backup` -> `/var/lib/app_data`).
-* Suporte completo ao ciclo de vida sem destruição (`vagrant suspend` / `vagrant resume` e `vagrant halt` / `vagrant up`), garantindo a preservação dos dados do banco e estado do cluster em menos de 60 segundos.
+### Fase I: Esteira de Automação de CI/CD Local (Unidade 7)
+* **GitLab Runner & Registry Privado (`bastion`):** Runner registrado localmente com acesso ao Docker e `kubectl`, publicando imagens no registry privado `192.168.56.10:5000` (`registry.local:5000`), configurado como inseguro/confiável em `registries.yaml` no `containerd` dos nós K3s.
+* **Pipeline Declarativa (`.gitlab-ci.yml`) em 4 Estágios:**
+  1. `lint-and-test`: Análise estática, validação de manifestos YAML e testes unitários (`pytest`).
+  2. `build-image`: Build Docker multi-stage com tags `latest` e `$CI_COMMIT_SHORT_SHA` e push para o registry local.
+  3. `security-scan`: Varredura de vulnerabilidades (`CRITICAL`, `HIGH`) com Trivy e geração de relatório como artefato.
+  4. `deploy-k3s`: Atualização da tag no manifesto e deploy declarativo com `kubectl apply` + `kubectl rollout status`.
 
-### Fase II: Automação com Ansible Roles Idempotentes
-Organização modular em roles estruturadas:
-1. `common`: Atualização, pacotes essenciais (`curl`, `dnsutils`), fuso horário e mapeamento `/etc/hosts`.
-2. `proxy_ha`: Instalação do Nginx e Keepalived com templates Jinja2 e scripts de *health check*.
-3. `k3s_server`: Bootstrap do control-plane K3s e extração do token de junção.
-4. `k3s_agent`: Registo automatizado do worker node ao cluster.
-5. `app_deploy`: Aplicação idempotente dos manifestos via `kubectl apply`.
+### Fase II: Observabilidade e Telemetria Distribuída (Unidade 8)
+* **Métricas (Método RED):** Aplicação instrumentada enviando métricas via OpenTelemetry e `/metrics` para o **Prometheus**, exibindo **Rate** (`req/s`), **Errors** (`% HTTP 5xx`) e **Duration** (percentis `p50`, `p95`, `p99`).
+* **Logs Centralizados:** Logs estruturados em JSON emitidos em `stdout` (`timestamp`, `level`, `service`, `trace_id`, `status`, `duration_ms`), coletados pelo **Promtail** (`DaemonSet`) e indexados no **Loki**.
+* **Tracing Distribuído Ponta a Ponta:** Proxy Nginx injeta cabeçalho W3C `traceparent`, propagado pela `backend-api` até as consultas no PostgreSQL (VM 4) e visualizado em árvore de spans no **Grafana Tempo**.
 
-### Fase III: Camada de Proxy Reverso Redundante (Keepalived + Nginx)
-* Camada de borda com balanceamento de carga (`upstream`) distribuindo o tráfego entre a VM 2 e VM 3 na porta `30080`.
-* Monitorização ativa de integridade via `check_nginx.sh`, permitindo a transição instantânea do VIP (`192.168.56.254`) para a VM de backup em caso de falha.
-
-### Fase IV: Orquestração K3s e Aplicação Multicamadas
-* **Banco de Dados (MySQL 8.0):** Implementado com Secrets para credenciais seguras e um `PersistentVolumeClaim` (PVC) de 2Gi utilizando o `local-path-provisioner` nativo do K3s.
-* **Aplicação Web (Nginx Alpine):** Deployment distribuído com exposição via `NodePort` (`30080`).
+### Fase III: Confiabilidade SRE, Segurança e Persistência (Unidade 9)
+* **SLIs, SLOs e Error Budget:** Disponibilidade alvo $\ge 99,5\%$ (Error Budget de $0,5\%$) e latência `p95 < 200ms`, monitorados em tempo real no Grafana com *recording rules* e alertas (`HighErrorBudgetBurn`, `LatencySLOBreach`, `BackendPodDown`).
+* **Hardening & Segredos:** Credenciais gerenciadas via `Kubernetes Secrets` criptografados com **SOPS** (`k8s/secrets/secret.enc.yaml`); Pods executando com `runAsNonRoot: true`, `readOnlyRootFilesystem: true` (volume `emptyDir` em `/tmp`), `HorizontalPodAutoscaler` e sondas `startupProbe`, `readinessProbe` e `livenessProbe`.
+* **Persistência Não Destrutiva:** PostgreSQL gravado em `/var/lib/dados_persistentes` na VM 4 e séries/logs respaldados por PVCs (`prometheus-pvc` e `loki-pvc`), tolerantes a `vagrant suspend` / `resume`.
 
 ---
 
-## 🚀 3. Como Executar o Projeto
+## 🚀 3. Como Subir e Provisionar o Ambiente
 
-1. **Subir a infraestrutura completa:**
-   ```bash
-   vagrant up
-   ```
+1. **Subir as 4 Máquinas Virtuais:**
+~~~bash
+vagrant up
+~~~
 
-2. **Validar o estado dos nós do K3s (no Control Plane):**
-   ```bash
-   vagrant ssh k3s-server
-   sudo k3s kubectl get nodes
-   ```
+2. **Executar o Playbook Ansible (Configuração Base, Nginx HA, PostgreSQL, K3s e GitLab Runner):**
+~~~bash
+vagrant ssh bastion -c "ansible-playbook -i /vagrant/ansible/inventory/hosts.yml /vagrant/ansible/site.yml"
+~~~
 
-3. **Aplicar os Manifestos de Deploy (MySQL e Aplicação Web):**
-   ```bash
-   sudo k3s kubectl apply -f mysql-deployment.yaml
-   sudo k3s kubectl apply -f app-deployment.yaml
-   ```
+3. **Aplicar Segredos (SOPS), Stack de Telemetria e Aplicação no K3s:**
+~~~bash
+sops -d k8s/secrets/secret.enc.yaml | vagrant ssh bastion -c "kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml apply -f -"
 
----
-
-## 🧪 4. Roteiro Prático de Verificação e Testes (Apresentação)
-
-Estes são os testes oficiais executados para validação técnica do sistema:
-
-### Teste A: Validação do Balanceamento e Acesso via VIP Flutuante
-1. Executar consultas HTTP direcionadas ao IP Virtual do proxy:
-   ```bash
-   curl -I http://192.168.56.254
-   ```
-2. **Resultado Esperado:** Resposta `HTTP/1.1 200 OK` processada com balanceamento dinâmico entre os nós do cluster K3s.
-
-### Teste B: Transição de Tráfego do Proxy Primário (Alta Disponibilidade)
-1. Simular uma falha no Nginx do nó primário (`bastion` - VM 1):
-   ```bash
-   vagrant ssh bastion
-   sudo systemctl stop nginx
-   ```
-2. **Resultado Esperado:** O Keepalived na VM 4 (`auxiliary`) deteta a falha via script de saúde e assume imediatamente o VIP `192.168.56.254`, mantendo o acesso à aplicação web ininterrupto.
-
-### Teste C: Pausa e Retomada de Infraestrutura (`vagrant suspend` / `vagrant resume`)
-1. Com dados gravados no banco persistente do cluster, suspender o ambiente:
-   ```bash
-   vagrant suspend
-   ```
-2. Retomar o ambiente:
-   ```bash
-   vagrant resume
-   ```
-3. **Resultado Esperado:** O cluster recupera o estado anterior, os Pods voltam ao estado `Running` e os dados do PVC permanecem intactos sem necessidade de reconfiguração.
-
-### Teste D: Resiliência e Reconciliação de Pods no Cluster
-1. Remover manualmente um Pod ativo da aplicação:
-   ```bash
-   sudo k3s kubectl delete pod <nome-do-pod-web-app>
-   ```
-2. **Resultado Esperado:** O controlador do Deployment no K3s recria automaticamente uma nova réplica em poucos segundos, restabelecendo a contagem desejada.
+vagrant ssh bastion -c '
+  K="kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml"
+  $K apply -f /vagrant/k8s/telemetry/prometheus-rules.yaml
+  $K create configmap grafana-dashboards -n telemetry --from-file=/vagrant/k8s/telemetry/dashboards/ --dry-run=client -o yaml | $K apply -f -
+  $K apply -f /vagrant/k8s/telemetry/observability-stack.yaml
+  $K apply -f /vagrant/k8s/base/
+  $K rollout status deployment/backend-deployment -n default --timeout=60s
+'
+~~~
 
 ---
 
-## 📂 Estrutura de Ficheiros do Repositório
-* `Vagrantfile`: Definição declarativa das 4 VMs e pastas sincronizadas.
-* `mysql-deployment.yaml`: Manifesto do Secret, PVC, Deployment e Service do MySQL.
-* `app-deployment.yaml`: Manifesto do Deployment e Service (NodePort 30080) da web-app.
-* `ansible/`: Playbooks e roles automatizados.
-* `docs/`: Relatório técnico detalhado do projeto.
+## 🧪 4. Apresentação
+
+### Esteira de CI/CD e o Registry Privado
+1. **Validar GitLab Runner ativo e imagens no Registry local (`192.168.56.10:5000`):**
+~~~bash
+vagrant ssh bastion -c "sudo gitlab-runner status && curl -s http://192.168.56.10:5000/v2/_catalog"
+~~~
+2. **Disparar uma execução completa da pipeline (`lint-and-test` -> `build-image` -> `security-scan` -> `deploy-k3s`):**
+~~~bash
+git commit --allow-empty -m "ci: dispara pipeline de demonstracao TP3"
+git push gitlab main
+~~~
+3. **Confirmar a tag do commit implantada no cluster K3s:**
+~~~bash
+vagrant ssh bastion -c "kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get deployment backend-deployment -n default -o wide"
+~~~
+
+### Validar Tráfego pelo IP Virtual Flutuante (`192.168.56.254`)
+1. **Conferir o VIP alocado no Keepalived Master (`bastion`) e testar os endpoints da API:**
+~~~bash
+vagrant ssh bastion -c "ip -4 addr show enp0s8 | grep 192.168.56.254"
+curl -i http://192.168.56.254/api/info
+curl -i http://192.168.56.254/api/v1/dados
+~~~
+2. **Gerar fluxo contínuo de requisições pelo VIP para alimentar métricas, logs e traces:**
+~~~bash
+for i in $(seq 1 15); do
+  curl -s http://192.168.56.254/api/info >/dev/null
+  curl -s http://192.168.56.254/api/v1/dados >/dev/null
+done
+~~~
+
+### Exibir Dashboards no Grafana em Estado Saudável
+1. **Verificar saúde de todos os nós e pods (aplicação + stack `telemetry`):**
+~~~bash
+vagrant ssh bastion -c "kubectl --kubeconfig /etc/rancher/k3s/k3s.yaml get nodes,pods -A"
+~~~
+2. **Abrir o túnel SSH para o Grafana (deixar ativo em uma aba do terminal):**
+~~~bash
+ssh -i .vagrant/machines/bastion/virtualbox/private_key -o StrictHostKeyChecking=no -N -L 30300:192.168.56.20:30300 vagrant@192.168.56.10
+~~~
+3. **Acessar no navegador (`http://localhost:30300`)**
+   * **Dashboards > DCC091A - TP3 > TP3 DCC091A - Observabilidade RED & SRE (SLI/SLO):**
+   * **Explore > Tempo:** Exibir árvore de spans de `GET /api/v1/dados` propagando o contexto até `postgres.query.dados`.
+   * **Alerting > Alert rules:** Exibir as regras `HighErrorBudgetBurn`, `LatencySLOBreach` e `BackendPodDown` ativas em estado `Normal`.
+
+---
+
+## 📂 6. Estrutura de Arquivos do Repositório
+
+* `.gitlab-ci.yml`: Pipeline declarativa de CI/CD com os 4 estágios obrigatórios.
+* `README.md`: Documentação principal, arquitetura e guia de apresentação.
+* `VagrantFile`: Provisionamento das 4 VMs Ubuntu 22.04 LTS e volume persistente.
+* `ansible/`: Playbook principal (`site.yml`), inventário (`inventory/hosts.yml`) e *roles* (`common`, `proxy_ha`, `postgres_db`, `k3s_server`, `k3s_agent`, `cicd_runner`).
+* `app/` & `tests/`: Código-fonte da API instrumentada (`FastAPI`), `Dockerfile` multi-stage e testes unitários.
+* `k8s/`:
+  * `base/`: Manifestos da aplicação (`deployment.yaml`, `service.yaml`, `hpa.yaml`).
+  * `secrets/`: Template de `Secret` criptografado com SOPS (`secret.enc.yaml`).
+  * `telemetry/`: Stack de observabilidade (`observability-stack.yaml`), regras SRE (`prometheus-rules.yaml`) e dashboards JSON (`dashboards/`).
+* `docs/`: Documentação técnica do TP3 (`arquitetura.md`, `slo-definition.md`, `gameday-runbook.md`) e relatórios de validação.
