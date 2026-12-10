@@ -68,15 +68,15 @@ spec:
               cpu: "100m"
               memory: "128Mi"
             limits:
-              cpu: "300m"
-              memory: "256Mi"
+              cpu: "500m"
+              memory: "512Mi"
           startupProbe:
             httpGet:
               path: /healthz/liveness
               port: 8000
-            initialDelaySeconds: 2
-            periodSeconds: 2
-            failureThreshold: 10
+            initialDelaySeconds: 10
+            periodSeconds: 5
+            failureThreshold: 18
           readinessProbe:
             httpGet:
               path: /healthz/readiness

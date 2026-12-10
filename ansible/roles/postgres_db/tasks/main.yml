@@ -8,26 +8,26 @@
 
 - name: Criar e montar imagem de disco ext4 para suportar permissoes POSIX do PostgreSQL
   shell: |
-    if ! mountpoint -q /var/lib/dados_persistentes/pgdata; then
-      rm -rf /var/lib/dados_persistentes/pgdata/*
-      if [ ! -f /var/lib/dados_persistentes/pgdata.img ]; then
-        truncate -s 512M /var/lib/dados_persistentes/pgdata.img
-        mkfs.ext4 -F /var/lib/dados_persistentes/pgdata.img
+    if ! mountpoint -q /mnt/pgdata_ext4; then
+      rm -rf /mnt/pgdata_ext4/*
+      if [ ! -f /opt/pgdata.img ]; then
+        truncate -s 512M /opt/pgdata.img
+        mkfs.ext4 -F /opt/pgdata.img
       fi
-      mkdir -p /var/lib/dados_persistentes/pgdata
-      mount -o loop /var/lib/dados_persistentes/pgdata.img /var/lib/dados_persistentes/pgdata
+      mkdir -p /mnt/pgdata_ext4
+      mount -o loop /opt/pgdata.img /mnt/pgdata_ext4
     fi
-    mkdir -p /var/lib/dados_persistentes/pgdata/db
-    chown -R 70:70 /var/lib/dados_persistentes/pgdata
+    mkdir -p /mnt/pgdata_ext4/db
+    chown -R 70:70 /mnt/pgdata_ext4
   args:
     executable: /bin/bash
 
 - name: Garantir montagem automatica do volume ext4 apos o mount do Vagrant
   mount:
-    path: /var/lib/dados_persistentes/pgdata
-    src: /var/lib/dados_persistentes/pgdata.img
+    path: /mnt/pgdata_ext4
+    src: /opt/pgdata.img
     fstype: ext4
-    opts: loop,_netdev,x-systemd.after=var-lib-dados_persistentes.mount
+    opts: loop,_netdev
     state: mounted
 
 - name: Subir container PostgreSQL persistente na VM 4
@@ -41,7 +41,7 @@
       -e POSTGRES_PASSWORD=app_secret_pass \
       -e POSTGRES_DB=tp3_db \
       -e PGDATA=/var/lib/postgresql/data/db \
-      -v /var/lib/dados_persistentes/pgdata:/var/lib/postgresql/data \
+      -v /mnt/pgdata_ext4:/var/lib/postgresql/data \
       postgres:15-alpine
 
 - name: Liberar porta 5432 do PostgreSQL no firewall UFW
