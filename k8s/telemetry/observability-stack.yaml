@@ -164,7 +164,7 @@ spec:
             - containerPort: 4317
           resources:
             requests: { cpu: "50m", memory: "128Mi" }
-            limits: { cpu: "250m", memory: "384Mi" }
+            limits: { cpu: "250m", memory: "768Mi" }
           volumeMounts:
             - name: config
               mountPath: /etc/tempo
@@ -250,7 +250,7 @@ spec:
             - containerPort: 3100
           resources:
             requests: { cpu: "50m", memory: "128Mi" }
-            limits: { cpu: "250m", memory: "384Mi" }
+            limits: { cpu: "250m", memory: "768Mi" }
           volumeMounts:
             - name: config
               mountPath: /etc/loki
@@ -356,7 +356,14 @@ spec:
       containers:
         - name: promtail
           image: grafana/promtail:3.3.2
+          securityContext:
+            runAsUser: 0
           args: ["-config.file=/etc/promtail/promtail.yaml"]
+          env:
+            - name: HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
           resources:
             requests: { cpu: "25m", memory: "64Mi" }
             limits: { cpu: "150m", memory: "192Mi" }
@@ -367,7 +374,7 @@ spec:
               mountPath: /var/log/pods
               readOnly: true
             - name: containers-logs
-              mountPath: /var/lib/docker/containers
+              mountPath: /var/lib/rancher/k3s/agent/pod-logs
               readOnly: true
       volumes:
         - name: config
@@ -378,7 +385,7 @@ spec:
             path: /var/log/pods
         - name: containers-logs
           hostPath:
-            path: /var/lib/docker/containers
+            path: /var/lib/rancher/k3s/agent/pod-logs
 ---
 # ================= kube-state-metrics & node-exporter =================
 apiVersion: v1
@@ -534,7 +541,7 @@ data:
       - job_name: backend-api
         metrics_path: /metrics
         static_configs:
-          - targets: ["backend-service.default.svc.cluster.local:8000"]
+          - targets: ["backend-service.default.svc.cluster.local:80"]
       - job_name: otel-collector
         static_configs:
           - targets: ["otel-collector.telemetry.svc.cluster.local:8889"]
@@ -631,6 +638,7 @@ data:
         url: http://prometheus.telemetry.svc.cluster.local:9090
         isDefault: true
       - name: Loki
+        uid: Loki
         type: loki
         access: proxy
         url: http://loki.telemetry.svc.cluster.local:3100
@@ -666,7 +674,7 @@ spec:
             - containerPort: 3000
           resources:
             requests: { cpu: "50m", memory: "128Mi" }
-            limits: { cpu: "250m", memory: "384Mi" }
+            limits: { cpu: "250m", memory: "768Mi" }
           volumeMounts:
             - name: datasources
               mountPath: /etc/grafana/provisioning/datasources
